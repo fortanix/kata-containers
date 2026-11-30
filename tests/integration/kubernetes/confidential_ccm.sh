@@ -98,6 +98,7 @@ get_initdata_ccm_unmeasured_enabled() {
 
 "unmeasured-initdata-cfg.toml" = '''
 enabled = true
+allowed_keys = ["aa.toml"]
 '''
 EOF
 	} | gzip -c | base64 -w0
