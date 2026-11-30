@@ -105,7 +105,7 @@ EOF
 }
 
 get_unmeasured_initdata_ccm() {
-	local appconfig_id="${1:-${CCM_APPCONFIG_ID}}"
+	local appconfig_id="${1-${CCM_APPCONFIG_ID}}"
 
 	gzip -c << EOF | base64 -w0
 version = "0.1.0"
