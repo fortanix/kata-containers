@@ -8,7 +8,9 @@ use std::{io::ErrorKind, path::Path};
 use anyhow::{Context, Result};
 use hypervisor::{utils::uses_native_ccw_bus, BlockConfigModern, BlockDeviceAio};
 use kata_types::{
-    config::hypervisor::{Hypervisor as HypervisorConfig, VIRTIO_BLK_CCW, VIRTIO_BLK_PCI},
+    config::hypervisor::{
+        Hypervisor as HypervisorConfig, VIRTIO_BLK_CCW, VIRTIO_BLK_PCI, VIRTIO_SCSI,
+    },
     prefix_with_rootless_dir,
     unmeasured_initdata::{parse_unmeasured_initdata, unmeasured_initdata_enabled},
 };
@@ -37,6 +39,23 @@ pub fn kata_shared_init_data_path() -> String {
     prefix_with_rootless_dir(DEFAULT_KATA_SHARED_INIT_DATA_PATH)
 }
 
+/// Driver for the unmeasured initdata disk.
+///
+/// Follow the sandbox's configured block driver when it is virtio-scsi: the disk then sits on the
+/// existing scsi0 bus like the measured initdata disk and needs no PCI slot of its own. A
+/// virtio-blk-pci disk takes the next free slot, which collides with the fixed GPU root port at slot 9
+/// on the nvidia-gpu runtime-rs layouts. Any other configured driver (virtio-pmem, nvdimm, ...) is a
+/// container-rootfs driver the guest processor cannot discover, so fall back to virtio-blk.
+fn unmeasured_initdata_driver(config: &HypervisorConfig) -> &'static str {
+    if uses_native_ccw_bus() {
+        VIRTIO_BLK_CCW
+    } else if config.blockdev_info.block_device_driver == VIRTIO_SCSI {
+        VIRTIO_SCSI
+    } else {
+        VIRTIO_BLK_PCI
+    }
+}
+
 /// Prepare a separate, read-only disk without changing the measured initdata digest.
 pub fn prepare_unmeasured_initdata(
     config: &HypervisorConfig,
@@ -52,13 +71,9 @@ pub fn prepare_unmeasured_initdata(
         path_on_host: image_path.display().to_string(),
         serial_override: "unmeasured-initdata".to_string(),
         is_readonly: true,
-        // The processor discovers virtio-blk by serial or by scanning /dev/vd*.
+        // The processor discovers the disk by magic number among /dev/vd* and /dev/sd*.
         // A container-rootfs driver such as virtio-pmem would be undiscoverable.
-        driver_option: if uses_native_ccw_bus() {
-            VIRTIO_BLK_CCW.into()
-        } else {
-            VIRTIO_BLK_PCI.into()
-        },
+        driver_option: unmeasured_initdata_driver(config).into(),
         blkdev_aio: BlockDeviceAio::Native,
         num_queues: config.blockdev_info.num_queues,
         queue_size: config.blockdev_info.queue_size,
@@ -138,6 +153,17 @@ allowed_keys = {allowed_keys}
                         VIRTIO_BLK_PCI
                     }
                 );
+                // virtio-scsi sandboxes attach the disk on the scsi bus, with no PCI slot of its own.
+                config.blockdev_info.block_device_driver = VIRTIO_SCSI.into();
+                assert_eq!(
+                    unmeasured_initdata_driver(&config),
+                    if uses_native_ccw_bus() {
+                        VIRTIO_BLK_CCW
+                    } else {
+                        VIRTIO_SCSI
+                    }
+                );
+                config.blockdev_info.block_device_driver = "virtio-pmem".into();
                 assert_eq!(block.serial_override, "unmeasured-initdata");
                 assert_eq!(&std::fs::read(&path).unwrap()[..8], b"unmsrdat");
                 config.security_info.unmeasured_initdata = "invalid".into();

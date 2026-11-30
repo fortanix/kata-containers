@@ -1191,6 +1191,8 @@ struct DeviceScsiHd {
     drive: String,
 
     devno: Option<String>,
+
+    serial: Option<String>,
 }
 
 impl DeviceScsiHd {
@@ -1200,7 +1202,13 @@ impl DeviceScsiHd {
             bus: bus.to_owned(),
             drive: id.to_owned(),
             devno,
+            serial: None,
         }
+    }
+
+    fn set_serial(&mut self, serial: String) -> &mut Self {
+        self.serial = Some(serial);
+        self
     }
 
     #[allow(dead_code)]
@@ -1225,6 +1233,9 @@ impl ToQemuParams for DeviceScsiHd {
         params.push(format!("bus={}", self.bus));
         if let Some(devno) = &self.devno {
             params.push(format!("devno={devno}"));
+        }
+        if let Some(serial) = &self.serial {
+            params.push(format!("serial={serial}"));
         }
         Ok(vec!["-device".to_owned(), params.join(",")])
     }
@@ -3354,8 +3365,11 @@ impl<'a> QemuCmdLine<'a> {
         self.devices.push(backend);
         let devno = get_devno_ccw(&mut self.ccw_subchannel, device_id);
         if is_scsi {
-            self.devices
-                .push(Box::new(DeviceScsiHd::new(device_id, "scsi0.0", devno)));
+            let mut device = DeviceScsiHd::new(device_id, "scsi0.0", devno);
+            if let Some(serial) = serial_override {
+                device.set_serial(serial.to_string());
+            }
+            self.devices.push(Box::new(device));
         } else {
             let mut device = DeviceVirtioBlk::new(device_id, bus_type(), devno);
             device.set_discard(discard_unmap);
@@ -4101,6 +4115,18 @@ mod tests {
         let scsi_hd = DeviceScsiHd::new("blk0", "scsi0.0", None);
         let scsi_hd_params = scsi_hd.qemu_params().await.unwrap();
         assert!(!contains_param(&scsi_hd_params, "discard=on"));
+    }
+
+    #[actix_rt::test]
+    async fn test_scsi_hd_serial() {
+        // The unmeasured initdata disk rides the scsi0 bus (no PCI slot) and keeps its serial.
+        let mut scsi_hd = DeviceScsiHd::new("blk0", "scsi0.0", None);
+        let params = scsi_hd.qemu_params().await.unwrap();
+        assert!(!params.iter().any(|p| p.contains("serial=")));
+        scsi_hd.set_serial("unmeasured-initdata".to_string());
+        let params = scsi_hd.qemu_params().await.unwrap();
+        assert!(contains_param(&params, "serial=unmeasured-initdata"));
+        assert!(contains_param(&params, "bus=scsi0.0"));
     }
 
     #[actix_rt::test]
