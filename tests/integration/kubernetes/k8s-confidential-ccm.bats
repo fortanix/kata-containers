@@ -134,6 +134,22 @@ setup() {
 	assert_logs_contain "${node}" kata "${node_start_time}" 'Failed to decrypt the image layer'
 }
 
+@test "Pod with an empty workflow AppConfig ID should not start" {
+	[ -n "${CCM_APPCONFIG_ID}" ] || skip "CCM_APPCONFIG_ID is not set"
+
+	initdata="$(get_initdata_ccm_unmeasured_enabled)"
+	unmeasured_initdata="$(get_unmeasured_initdata_ccm "")"
+
+	ccm_create_pod_yaml "${DSM_ENCRYPTED_IMAGE}" "$(ccm_kernel_params)" "${initdata}"
+	yq -i ".metadata.annotations.\"io.katacontainers.config.hypervisor.cc_unmeasured_init_data\" = \"${unmeasured_initdata}\"" "${kata_pod}"
+	auto_generate_policy "${policy_settings_dir}" "${kata_pod}"
+
+	echo "Pod ${kata_pod}: $(cat ${kata_pod})"
+
+	assert_pod_fail "${kata_pod}"
+	assert_logs_contain "${node}" kata "${node_start_time}" 'Failed to decrypt the image layer'
+}
+
 teardown() {
 	is_confidential_runtime_class || skip "Test not supported for ${KATA_HYPERVISOR}."
 
