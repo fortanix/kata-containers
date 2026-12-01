@@ -6,9 +6,9 @@
 use std::{io::ErrorKind, path::Path};
 
 use anyhow::{Context, Result};
-use hypervisor::{utils::uses_native_ccw_bus, BlockConfigModern, BlockDeviceAio};
+use hypervisor::{BlockConfigModern, BlockDeviceAio};
 use kata_types::{
-    config::hypervisor::{Hypervisor as HypervisorConfig, VIRTIO_BLK_CCW, VIRTIO_BLK_PCI},
+    config::hypervisor::Hypervisor as HypervisorConfig,
     prefix_with_rootless_dir,
     unmeasured_initdata::{parse_unmeasured_initdata, unmeasured_initdata_enabled},
 };
@@ -52,13 +52,8 @@ pub fn prepare_unmeasured_initdata(
         path_on_host: image_path.display().to_string(),
         serial_override: "unmeasured-initdata".to_string(),
         is_readonly: true,
-        // The processor discovers virtio-blk by serial or by scanning /dev/vd*.
-        // A container-rootfs driver such as virtio-pmem would be undiscoverable.
-        driver_option: if uses_native_ccw_bus() {
-            VIRTIO_BLK_CCW.into()
-        } else {
-            VIRTIO_BLK_PCI.into()
-        },
+        // Match the transport used for measured initdata.
+        driver_option: config.blockdev_info.block_device_driver.clone(),
         blkdev_aio: BlockDeviceAio::Native,
         num_queues: config.blockdev_info.num_queues,
         queue_size: config.blockdev_info.queue_size,
@@ -132,12 +127,18 @@ allowed_keys = {allowed_keys}
                 assert!(block.is_readonly);
                 assert_eq!(
                     block.driver_option,
-                    if uses_native_ccw_bus() {
-                        VIRTIO_BLK_CCW
-                    } else {
-                        VIRTIO_BLK_PCI
-                    }
+                    config.blockdev_info.block_device_driver
                 );
+                // Preserve the configured transport rather than applying a fallback.
+                for driver in ["virtio-scsi", "virtio-blk-pci", "virtio-blk-ccw"] {
+                    config.blockdev_info.block_device_driver = driver.into();
+                    let configured_block = prepare_unmeasured_initdata(&config, &path)
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(configured_block.driver_option, driver);
+                    assert!(configured_block.is_readonly);
+                }
+                config.blockdev_info.block_device_driver = "virtio-pmem".into();
                 assert_eq!(block.serial_override, "unmeasured-initdata");
                 assert_eq!(&std::fs::read(&path).unwrap()[..8], b"unmsrdat");
                 config.security_info.unmeasured_initdata = "invalid".into();
